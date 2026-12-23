@@ -15,7 +15,10 @@ syncs the new weights into the same vLLM. It is the distillation counterpart of
 - Each row's `teacher_id` selects the teacher that scores it. With one expert per domain (for example one Harbor
   dataset per domain and its RL expert as teacher), the same run fuses the experts into one student (MOPD). To mix
   domains served by different Harbor servers, pass `harness_session_factory` as a dictionary and give each row an
-  `environment` field.
+  `environment` field. The script does both for you: repeat `--domain`, `--server`, `--split` and `--teacher-url` once
+  per domain.
+- Any harness the Harbor server installs can be distilled the same way: pick it with `--harness` (`opencode`,
+  `claude-code`, `codex`, `mini-swe-agent`, ...).
 - The verifier reward is logged under `harness/<teacher_id>/env_reward_mean`, a free measure of how well the student
   solves the tasks as training goes.
 
@@ -29,5 +32,24 @@ serve with a `--max-model-len` larger than the student's longest episode. The ag
 Set the server's `MAX_CONCURRENT_ENVS` to at least `--max-concurrent-rollouts + 1`; the factory keeps one connection
 for task metadata.
 
-On HF Sandboxes, every Harbor task needs a prebuilt `[environment].docker_image` in its `task.toml`, and Harbor's
-upload untar needs the same `--no-same-owner` patch as in [`async_grpo_harbor`](../async_grpo_harbor/README.md).
+## Hugging Face Jobs
+
+[launcher.py](launcher.py) starts the server, the student's and the teacher's vLLM, and the trainer on one two-GPU
+job, for one domain. It is the [`async_grpo_harbor` launcher](../async_grpo_harbor/launcher.py) with a teacher server
+next to the student on GPU 0: pass the teacher with `--teacher` and split GPU 0 between them with
+`--gpu-memory-utilization` (default 0.42 each). Pass `HF_TOKEN` and the sandbox credential as job secrets. To preserve
+checkpoints and logs, add `-v hf://buckets/ORG/BUCKET:/training-outputs` to the Jobs options and
+`--data-root /training-outputs` to the launcher arguments.
+
+```sh
+hf jobs uv run --flavor h200x2 --image huggingface/trl --secrets HF_TOKEN --timeout 3h \
+    -v hf://buckets/ORG/BUCKET:/training-outputs \
+    https://raw.githubusercontent.com/huggingface/trl/main/examples/async_distillation_harbor/launcher.py \
+    --model <student> --teacher <teacher> --data-root /training-outputs \
+    --sandbox hf-sandbox --split <Harbor dataset> --harness opencode \
+    -- --max-steps 30
+```
+
+On HF Sandboxes, every Harbor task needs a prebuilt `[environment].docker_image` in its `task.toml`. The launcher
+applies the `--no-same-owner` patch Harbor's upload untar needs there, as in
+[`async_grpo_harbor`](../async_grpo_harbor/README.md).

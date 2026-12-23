@@ -17,7 +17,7 @@
 #     "trl[vllm,kernels]",
 #     "trackio",
 #     "datasets",
-#     "openenv[harbor]==0.15.0",
+#     "openenv[harbor]==1.1.0",
 # ]
 # ///
 
@@ -33,8 +33,11 @@ with the tool results as context, and the student is trained to match it:
       -> the teacher scores the whole episode in one call
       -> the student is trained on the divergence and its new weights are synced back into the same vLLM
 
-Each row of the dataset routes to a teacher through its `teacher_id`. This script uses one teacher, `--teacher-id`;
-with several, give each row the id of its domain's expert and pass every teacher in `teacher_server_urls` (MOPD).
+Any harness the Harbor server installs works (`--harness opencode`, `claude-code`, `codex`, `mini-swe-agent`, ...).
+Each domain is one Harbor server and dataset with its own teacher. Repeat `--domain`, `--server`, `--split` and
+`--teacher-url` once per domain, in the same order: every row gets its domain as `environment`, which selects its
+session factory, and as `teacher_id`, which selects its teacher (MOPD). With one domain, it is plain on-policy
+distillation of the agent.
 
 Requirements:
   - A running OpenEnv Harbor server, which owns the dataset and the sandbox templates:
@@ -57,7 +60,7 @@ CUDA_VISIBLE_DEVICES=0 VLLM_SERVER_DEV_MODE=1 vllm serve Qwen/Qwen3.5-2B --gpu-m
 # Terminal 2: the teacher, static. It needs room for one token past the student's longest sequence.
 CUDA_VISIBLE_DEVICES=0 vllm serve <teacher> --tokenizer Qwen/Qwen3.5-2B --gpu-memory-utilization 0.42 \
     --host 0.0.0.0 --port 8001 \
-    --logprobs-mode processed_logprobs --max-logprobs -1 \
+    --logprobs-mode processed_logprobs \
     --limit-mm-per-prompt '{"image": 0, "video": 0}'
 
 # Terminal 3: train.
@@ -68,6 +71,10 @@ CUDA_VISIBLE_DEVICES=1 python examples/async_distillation_harbor/async_distillat
     --model Qwen/Qwen3.5-2B \
     --split <hf-dataset> \
     --max-steps 20
+
+# Two domains, each with its own Harbor server and teacher:
+#     --domain data --server http://localhost:8200 --split <data-dataset> --teacher-url http://localhost:8001 \
+#     --domain cyber --server http://localhost:8201 --split <cyber-dataset> --teacher-url http://localhost:8002
 ```
 """
 
@@ -99,12 +106,13 @@ def task_indices(spec: str) -> list[int] | None:
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--server", default="http://127.0.0.1:8200", help="a running `openenv harbor serve`")
+    # One value per domain, in the same order
+    p.add_argument("--domain", action="append", help="the domain's name, its `environment` and `teacher_id`")
+    p.add_argument("--server", action="append", required=True, help="a running `openenv harbor serve`")
+    p.add_argument("--split", action="append", required=True, help="the Harbor dataset the server was started with")
+    p.add_argument("--teacher-url", action="append", required=True, help="the vLLM of the domain's teacher")
     p.add_argument("--vllm-url", required=True, help="the student's vLLM, which the agent samples from")
-    p.add_argument("--teacher-url", required=True, help="the teacher's vLLM, which scores the student's tokens")
-    p.add_argument("--teacher-id", default="default", help="the name of the teacher in the logged metrics")
     p.add_argument("--model", default="Qwen/Qwen3.5-2B")
-    p.add_argument("--split", required=True, help="the Harbor task dataset the server was started with")
     p.add_argument("--harness", default="opencode", help="any harness the server reports")
     p.add_argument("--sandbox", default="hf-sandbox")
     p.add_argument("--reward-key", default="", help="the verifier's reward key, logged only")
@@ -121,7 +129,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--output-dir", default=None)
     p.add_argument("--project", default="async-distillation-harbor")
     p.add_argument("--run-name", default=None)
-    return p.parse_args()
+    args = p.parse_args()
+    args.domain = args.domain or ["default"]
+    if not len(args.domain) == len(args.server) == len(args.split) == len(args.teacher_url):
+        p.error("pass --domain, --server, --split and --teacher-url once per domain")
+    return args
 
 
 def main() -> None:
@@ -130,29 +142,33 @@ def main() -> None:
     run_name = args.run_name or f"{args.model.split('/')[-1]}-{args.harness}-distill-{stamp}-{uuid.uuid4().hex[:8]}"
     output_dir = args.output_dir or f"runs/async_distillation_harbor/{run_name}"
 
-    factory = partial(
-        HarborSessionFactory,
-        args.server,
-        split=args.split,
-        harness=args.harness,
-        sandbox=args.sandbox,
-        llm_url=args.vllm_url,
-        model=args.model,
-        agent_timeout_sec=args.agent_timeout,
-        agent_step_limit=args.agent_step_limit,
-        reward_key=args.reward_key,
-        num_tasks=args.n_tasks,
-        indices=task_indices(args.task_indices),
-    )
-    metadata_factory = factory()
-    try:
-        rows = metadata_factory.prompt_rows()
-    finally:
-        # The pinned OpenEnv factory has no public close method.
-        if metadata_factory._env is not None:
-            metadata_factory._env.close()
-    dataset = Dataset.from_list([{**row, "teacher_id": args.teacher_id} for row in rows]).shuffle(seed=0)
-    print(f"{len(dataset)} tasks from {args.split}; student {args.model}; teacher {args.teacher_url}", flush=True)
+    factories = {}
+    rows = []
+    for domain, server, split in zip(args.domain, args.server, args.split, strict=True):
+        factories[domain] = partial(
+            HarborSessionFactory,
+            server,
+            split=split,
+            harness=args.harness,
+            sandbox=args.sandbox,
+            llm_url=args.vllm_url,
+            model=args.model,
+            agent_timeout_sec=args.agent_timeout,
+            agent_step_limit=args.agent_step_limit,
+            reward_key=args.reward_key,
+            num_tasks=args.n_tasks,
+            indices=task_indices(args.task_indices),
+        )
+        metadata_factory = factories[domain]()
+        try:
+            domain_rows = metadata_factory.prompt_rows()
+        finally:
+            # The pinned OpenEnv factory has no public close method.
+            if metadata_factory._env is not None:
+                metadata_factory._env.close()
+        rows += [{**row, "environment": domain, "teacher_id": domain} for row in domain_rows]
+        print(f"{len(domain_rows)} {domain} tasks from {split}", flush=True)
+    dataset = Dataset.from_list(rows).shuffle(seed=0)
 
     config = AsyncDistillationConfig(
         output_dir=output_dir,
@@ -163,7 +179,7 @@ def main() -> None:
         temperature=1.0,
         chat_template_kwargs={"enable_thinking": False},
         vllm_server_base_url=args.vllm_url,
-        teacher_server_urls={args.teacher_id: args.teacher_url},
+        teacher_server_urls=dict(zip(args.domain, args.teacher_url, strict=True)),
         max_concurrent_rollouts=args.max_concurrent_rollouts,
         save_strategy="steps",
         save_steps=args.save_steps,
@@ -174,7 +190,7 @@ def main() -> None:
     )
     trainer = HarnessAsyncDistillationTrainer(
         model=args.model,
-        harness_session_factory=factory,
+        harness_session_factory=factories,
         train_dataset=dataset,
         args=config,
         processing_class=AutoTokenizer.from_pretrained(args.model),
