@@ -16,7 +16,7 @@
 # requires-python = ">=3.12"
 # dependencies = [
 #     "trl[vllm] @ git+https://github.com/huggingface/trl.git",
-#     "openenv[harbor]==1.1.0",
+#     "openenv==1.1.0",
 #     "datasets>=3.2",
 #     "trackio",
 #     "kernels",
@@ -37,6 +37,7 @@ wraps them:
 
 The trainer and vLLM share a host for NCCL weight sync. The capture proxy is tunneled to the remote
 sandbox. The training script is downloaded from `--train-script-url`; OpenEnv uses the revision below.
+The Harbor server runs from its own venv, since Harbor and vLLM need incompatible FastAPI versions.
 
 Requirements:
   - A Hugging Face account with a positive credit balance; Jobs is pay-as-you-go.
@@ -87,6 +88,10 @@ import uuid
 # Use --train-script-url to test an unmerged revision.
 TRAIN_SCRIPT_URL = "https://raw.githubusercontent.com/huggingface/trl/main/examples/async_distillation_harbor/async_distillation_harbor.py"
 OPENENV_REVISION = "v1.1.0"
+# Harbor needs a newer FastAPI than vLLM allows, so the server gets its own venv with the latest Harbor.
+# Not `openenv[harbor]`: OpenEnv 1.1.0 caps that extra below harbor 0.26. Move to the extra once a release lifts it.
+SERVER_REQUIREMENTS = ["openenv==1.1.0", "harbor[e2b,hf-sandbox]>=0.31"]
+SERVER_ENV = pathlib.Path("harbor-server-env").resolve()
 
 _children: list[subprocess.Popen] = []
 _stopping = threading.Event()
@@ -170,34 +175,23 @@ def wait_for_public_proxy(log: pathlib.Path, capture_port: int, deadline_s: floa
     raise RuntimeError(f"the capture proxy never became publicly reachable in {deadline_s:.0f}s\n{tail}")
 
 
-def _run_hf_sandbox_openenv() -> None:
-    from harbor.environments import hf_sandbox
-    from openenv.cli.__main__ import main as openenv_main
-
-    # Remove once OpenEnv resolves Harbor with harbor-framework/harbor#4411.
-    unpack = hf_sandbox.remote_unpack_command
-
-    def unpack_without_owner(*args, **kwargs):
-        command = unpack(*args, **kwargs)
-        if " --no-same-owner" in command:
-            return command
-        if "tar -xzf " not in command:
-            raise RuntimeError("Unexpected Harbor tar command. Check the HF Sandbox upload workaround.")
-        return command.replace("tar -xzf ", "tar --no-same-owner -xzf ", 1)
-
-    hf_sandbox.remote_unpack_command = unpack_without_owner
-    openenv_main()
+def install_server_env() -> None:
+    """Create the Harbor server's venv, separate from the training stack."""
+    print(f"[launcher] installing {' '.join(SERVER_REQUIREMENTS)} into {SERVER_ENV}", flush=True)
+    subprocess.run(
+        ["uv", "venv", "--quiet", "--allow-existing", "--python", sys.executable, str(SERVER_ENV)], check=True
+    )
+    python = str(SERVER_ENV / "bin" / "python")
+    subprocess.run(["uv", "pip", "install", "--quiet", "--python", python, *SERVER_REQUIREMENTS], check=True)
 
 
-def _openenv_cmd(args: argparse.Namespace) -> list[str]:
-    if args.sandbox == "hf-sandbox":
-        return [sys.executable, str(pathlib.Path(__file__).resolve()), "--hf-sandbox-openenv"]
-    return ["openenv"]
+def _openenv_cmd() -> list[str]:
+    return [str(SERVER_ENV / "bin" / "openenv")]
 
 
 def _serve_cmd(args: argparse.Namespace) -> list[str]:
     return [
-        *_openenv_cmd(args), "harbor", "serve",
+        *_openenv_cmd(), "harbor", "serve",
         "--dataset", args.split,
         "--port", str(args.server_port),
         "--capture-port", str(args.capture_port),
@@ -268,7 +262,7 @@ def wait_for_vllm(url: str, proc: subprocess.Popen, log: pathlib.Path, deadline_
 def warm_sandbox_template(args: argparse.Namespace, vllm_url: str, logs: pathlib.Path) -> None:
     """Warm task 0's sandbox image before concurrent rollouts can race its first build."""
     cmd = [
-        *_openenv_cmd(args), "harbor", "rollout",
+        *_openenv_cmd(), "harbor", "rollout",
         "--llm-url", vllm_url,
         "--model", args.model,
         "--dataset", args.split,
@@ -335,7 +329,7 @@ def main() -> None:
     logs = data_root / "logs"
     logs.mkdir(parents=True, exist_ok=True)
 
-    for tool in ("openenv", "vllm", "git"):
+    for tool in ("uv", "vllm", "git"):
         if shutil.which(tool) is None:
             raise RuntimeError(f"`{tool}` is not on PATH; the PEP 723 dependencies did not install")
     if args.sandbox == "e2b" and not os.environ.get("E2B_API_KEY"):
@@ -377,6 +371,7 @@ def main() -> None:
     if os.environ.get("PYTHONPATH"):
         env_path += os.pathsep + os.environ["PYTHONPATH"]
 
+    install_server_env()
     server_log = logs / "openenv-server.log"
     public_proxy = start_harbor_server(args, server_log)
     if args.tunnel_check_s > 0:
@@ -453,11 +448,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--hf-sandbox-openenv"]:
-        del sys.argv[1]
-        _run_hf_sandbox_openenv()
-        sys.exit(0)
-
     try:
         main()
     finally:

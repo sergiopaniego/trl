@@ -50,6 +50,8 @@ hf jobs uv run --flavor h200x2 --image huggingface/trl --secrets HF_TOKEN --time
     -- --max-steps 30
 ```
 
-On HF Sandboxes, every Harbor task needs a prebuilt `[environment].docker_image` in its `task.toml`. The launcher
-applies the `--no-same-owner` patch Harbor's upload untar needs there, as in
-[`async_grpo_harbor`](../async_grpo_harbor/README.md).
+On HF Sandboxes, every Harbor task needs a prebuilt `[environment].docker_image` in its `task.toml`.
+
+Harbor and vLLM need incompatible FastAPI versions, so the launcher installs the Harbor server in its own venv
+(`openenv==1.1.0` and `harbor[e2b,hf-sandbox]>=0.31`). The trainer only needs `openenv`, without the `harbor` extra.
+Do the same when running `openenv harbor serve` yourself.

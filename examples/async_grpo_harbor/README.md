@@ -11,7 +11,7 @@ the first release that can be installed with vLLM 0.30.0 or newer:
 
 ```sh
 git clone --depth 1 --branch v0.15.0 https://github.com/openenv/OpenEnv.git OpenEnv
-pip install -e ".[peft,vllm]" trackio datasets "openenv[harbor]==0.15.0" kernels
+pip install -e ".[peft,vllm]" trackio datasets "openenv==0.15.0" kernels
 export PYTHONPATH="$PWD/OpenEnv/envs${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
@@ -19,8 +19,9 @@ The source path is required because the OpenEnv wheel does not package `harbor_e
 Keep the checkout on the same tag as the installed package.
 
 Run the OpenEnv server with its sandbox credentials, then start vLLM and the trainer using the commands
-in [async_grpo_harbor.py](async_grpo_harbor.py). The server additionally needs `pip install "openenv[harbor]==0.15.0"`;
-the trainer can use an existing server. Use the same model and vLLM endpoint for rollouts and weight updates.
+in [async_grpo_harbor.py](async_grpo_harbor.py). Harbor and vLLM need incompatible FastAPI
+versions, so install the server in its own venv with `pip install "openenv==0.15.0" "harbor[e2b,hf-sandbox]>=0.31"`.
+The trainer can use an existing server. Use the same model and vLLM endpoint for rollouts and weight updates.
 Set the server's `MAX_CONCURRENT_ENVS` to at least `--max-concurrent-rollouts + 1` (9 for the defaults); the factory
 keeps one connection for task metadata. The Jobs launcher sets this capacity automatically.
 
@@ -44,11 +45,7 @@ to the launcher and supply a Jobs-capable `HF_TOKEN` as a secret. Custom dataset
 `[environment].docker_image` in each selected task's `task.toml`. Before training, the first
 selected task must produce a finite verifier reward (zero is valid) and a trainable trace.
 
-HF sandboxes refuse the ownership changes Harbor's upload untar makes, so every verifier upload fails and all rewards are `None` (loss 0). The launcher patches Harbor for this; when running `openenv harbor serve` yourself, apply the same patch to the server's environment first:
-
-```sh
-python -c "import pathlib, harbor.environments.tar_transfer as t; p = pathlib.Path(t.__file__); p.write_text(p.read_text().replace('tar -xzf ', 'tar --no-same-owner -xzf '))"
-```
+The launcher installs the Harbor server in its own venv the same way.
 
 For models and LoRA targets vLLM can serve, pass `--vllm-lora --lora-r 32` to sync only
 the adapter. The launcher sizes the serving cache from `--lora-r` and `--max-staleness`.
