@@ -1,0 +1,187 @@
+# Copyright 2020-2026 The HuggingFace Team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# /// script
+# dependencies = [
+#     "trl[vllm,kernels]",
+#     "trackio",
+#     "datasets",
+#     "openenv[harbor]==0.15.0",
+# ]
+# ///
+
+"""On-policy distillation of a coding agent on Harbor tasks, served through OpenEnv.
+
+An off-the-shelf agent (OpenCode by default) solves each Harbor task in a sandbox, sampling from the student's vLLM
+through the OpenEnv server's capture proxy. A teacher served by its own vLLM scores every token the student wrote,
+with the tool results as context, and the student is trained to match it:
+
+    the agent solves a Harbor task in a sandbox
+      -> every model call goes through the capture proxy to the student's vLLM
+      -> the proxy records the exact token ids and loss mask of each call
+      -> the teacher scores the whole episode in one call
+      -> the student is trained on the divergence and its new weights are synced back into the same vLLM
+
+Each row of the dataset routes to a teacher through its `teacher_id`. This script uses one teacher, `--teacher-id`;
+with several, give each row the id of its domain's expert and pass every teacher in `teacher_server_urls` (MOPD).
+
+Requirements:
+  - A running OpenEnv Harbor server, which owns the dataset and the sandbox templates:
+        MAX_CONCURRENT_ENVS=9 openenv harbor serve --dataset <hf-dataset> --port 8200 --capture-port 8300 --expose gradio
+  - The student's vLLM server (below) reachable at `--vllm-url`, and the teacher's at `--teacher-url`.
+
+Run (2 GPUs: both vLLM servers on one, the trainer on the other):
+
+```sh
+# Terminal 1: the student, with token capture and weight updates.
+CUDA_VISIBLE_DEVICES=0 VLLM_SERVER_DEV_MODE=1 vllm serve Qwen/Qwen3.5-2B --gpu-memory-utilization 0.42 \
+    --host 0.0.0.0 --port 8000 \
+    --enable-auto-tool-choice --tool-call-parser qwen3_xml \
+    --reasoning-parser qwen3 \
+    --default-chat-template-kwargs '{"enable_thinking": false}' \
+    --logprobs-mode processed_logprobs \
+    --return-tokens-as-token-ids \
+    --weight-transfer-config '{"backend":"nccl"}'
+
+# Terminal 2: the teacher, static. It needs room for one token past the student's longest sequence.
+CUDA_VISIBLE_DEVICES=0 vllm serve <teacher> --tokenizer Qwen/Qwen3.5-2B --gpu-memory-utilization 0.42 \
+    --host 0.0.0.0 --port 8001 \
+    --logprobs-mode processed_logprobs --max-logprobs -1 \
+    --limit-mm-per-prompt '{"image": 0, "video": 0}'
+
+# Terminal 3: train.
+CUDA_VISIBLE_DEVICES=1 python examples/async_distillation_harbor/async_distillation_harbor.py \
+    --server http://localhost:8200 \
+    --vllm-url http://localhost:8000 \
+    --teacher-url http://localhost:8001 \
+    --model Qwen/Qwen3.5-2B \
+    --split <hf-dataset> \
+    --max-steps 20
+```
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import pathlib
+import uuid
+from functools import partial
+
+from datasets import Dataset
+from harbor_env.harness import HarborSessionFactory
+from transformers import AutoTokenizer
+
+from trl.experimental.async_distillation import AsyncDistillationConfig
+from trl.experimental.async_distillation.openenv_harness import HarnessAsyncDistillationTrainer
+
+
+def task_indices(spec: str) -> list[int] | None:
+    """Read comma-separated task indices, directly or from `@path`."""
+    spec = (spec or "").strip()
+    if not spec:
+        return None
+    if spec.startswith("@"):
+        spec = pathlib.Path(spec[1:]).read_text(encoding="utf-8")
+    return [int(x) for x in spec.replace("\n", ",").split(",") if x.strip()]
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--server", default="http://127.0.0.1:8200", help="a running `openenv harbor serve`")
+    p.add_argument("--vllm-url", required=True, help="the student's vLLM, which the agent samples from")
+    p.add_argument("--teacher-url", required=True, help="the teacher's vLLM, which scores the student's tokens")
+    p.add_argument("--teacher-id", default="default", help="the name of the teacher in the logged metrics")
+    p.add_argument("--model", default="Qwen/Qwen3.5-2B")
+    p.add_argument("--split", required=True, help="the Harbor task dataset the server was started with")
+    p.add_argument("--harness", default="opencode", help="any harness the server reports")
+    p.add_argument("--sandbox", default="hf-sandbox")
+    p.add_argument("--reward-key", default="", help="the verifier's reward key, logged only")
+    p.add_argument("--n-tasks", type=int, default=None)
+    p.add_argument("--task-indices", default="", help="comma-separated indices, or @path to a file of them")
+    p.add_argument("--max-concurrent-rollouts", type=int, default=16)
+    p.add_argument("--max-completion-length", type=int, default=16384)
+    # Sandbox setup has its own timeouts; this bounds the agent run.
+    p.add_argument("--agent-timeout", type=float, default=600.0)
+    p.add_argument("--agent-step-limit", type=int, default=100)
+    p.add_argument("--max-steps", type=int, default=20)
+    p.add_argument("--save-steps", type=int, default=50)
+    p.add_argument("--learning-rate", type=float, default=1e-6)
+    p.add_argument("--output-dir", default=None)
+    p.add_argument("--project", default="async-distillation-harbor")
+    p.add_argument("--run-name", default=None)
+    return p.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    stamp = os.environ.get("HF_JOB_ID") or os.environ.get("JOB_ID") or "local"
+    run_name = args.run_name or f"{args.model.split('/')[-1]}-{args.harness}-distill-{stamp}-{uuid.uuid4().hex[:8]}"
+    output_dir = args.output_dir or f"runs/async_distillation_harbor/{run_name}"
+
+    factory = partial(
+        HarborSessionFactory,
+        args.server,
+        split=args.split,
+        harness=args.harness,
+        sandbox=args.sandbox,
+        llm_url=args.vllm_url,
+        model=args.model,
+        agent_timeout_sec=args.agent_timeout,
+        agent_step_limit=args.agent_step_limit,
+        reward_key=args.reward_key,
+        num_tasks=args.n_tasks,
+        indices=task_indices(args.task_indices),
+    )
+    metadata_factory = factory()
+    try:
+        rows = metadata_factory.prompt_rows()
+    finally:
+        # The pinned OpenEnv factory has no public close method.
+        if metadata_factory._env is not None:
+            metadata_factory._env.close()
+    dataset = Dataset.from_list([{**row, "teacher_id": args.teacher_id} for row in rows]).shuffle(seed=0)
+    print(f"{len(dataset)} tasks from {args.split}; student {args.model}; teacher {args.teacher_url}", flush=True)
+
+    config = AsyncDistillationConfig(
+        output_dir=output_dir,
+        run_name=run_name,
+        max_steps=args.max_steps,
+        learning_rate=args.learning_rate,
+        max_completion_length=args.max_completion_length,
+        temperature=1.0,
+        chat_template_kwargs={"enable_thinking": False},
+        vllm_server_base_url=args.vllm_url,
+        teacher_server_urls={args.teacher_id: args.teacher_url},
+        max_concurrent_rollouts=args.max_concurrent_rollouts,
+        save_strategy="steps",
+        save_steps=args.save_steps,
+        report_to="trackio",
+        project=args.project,
+        logging_steps=1,
+        seed=0,
+    )
+    trainer = HarnessAsyncDistillationTrainer(
+        model=args.model,
+        harness_session_factory=factory,
+        train_dataset=dataset,
+        args=config,
+        processing_class=AutoTokenizer.from_pretrained(args.model),
+    )
+    trainer.train()
+    trainer.save_model()
+
+
+if __name__ == "__main__":
+    main()
