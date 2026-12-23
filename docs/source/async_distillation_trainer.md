@@ -77,6 +77,35 @@ CUDA_VISIBLE_DEVICES=1 VLLM_SERVER_DEV_MODE=1 vllm serve Qwen/Qwen2.5-0.5B-Instr
 CUDA_VISIBLE_DEVICES=2 python train_async_distillation.py
 ```
 
+## Distilling agents on harnesses (Harbor)
+
+`HarnessAsyncDistillationTrainer` distills an agent that runs its own loop, for example an off-the-shelf coding agent served by [Harbor](https://openenv.github.io/OpenEnv/main/environments/harbor) through `openenv harbor serve`, as `HarnessAsyncGRPOTrainer` trains one with GRPO (see [Training on harnesses](openenv#training-on-harnesses-training-real-coding-agents-harbor)). Each dataset row starts a session, the agent samples from the student's vLLM through OpenEnv's capture proxy, and the teacher of the row (`teacher_id`) scores the student's own captured tokens, tool results included as context. This is MOPD with each expert scoring whole agent episodes in its own domain.
+
+The captured turns are grouped into sequences: an agent that keeps its whole history sends each turn as an extension of the previous one, so the teacher scores the whole episode in one call. A turn that rewrites the history starts a new sequence, which becomes a separate training sample. The loss covers the tokens the capture marks trainable: the student's completions, not the tool results. The verifier's reward is logged under `harness/<teacher_id>/env_reward_mean`, and is not trained on.
+
+```python
+from functools import partial
+
+from harbor_env.harness import HarborSessionFactory
+
+from trl.experimental.async_distillation import AsyncDistillationConfig
+from trl.experimental.async_distillation.openenv_harness import HarnessAsyncDistillationTrainer
+
+factory = partial(HarborSessionFactory, "http://localhost:8200", split="<harbor-dataset>", harness="opencode")
+trainer = HarnessAsyncDistillationTrainer(
+    model="Qwen/Qwen3.5-2B",
+    harness_session_factory=factory,
+    train_dataset=dataset,  # rows from `factory().prompt_rows()`, with a `teacher_id` column
+    args=AsyncDistillationConfig(
+        vllm_server_base_url="http://localhost:8000",
+        teacher_server_urls={"data": "http://localhost:8001", "cyber": "http://localhost:8002"},
+    ),
+)
+trainer.train()
+```
+
+To mix domains served by different Harbor servers, pass a dictionary of factories and give each row an `environment` field. The agent samples the full vocabulary (`top_p=1.0`, `top_k=0`, no `min_p`), the only policy OpenEnv captures for training. See [`examples/async_distillation_harbor`](https://github.com/huggingface/trl/tree/main/examples/async_distillation_harbor) for a complete example.
+
 ## LoRA
 
 Pass a `peft_config` to train a LoRA adapter on the student instead of the full model:
@@ -326,3 +355,7 @@ This trainer is intentionally kept minimal and is not meant to grow into a gener
 ## AsyncDistillationTrainer
 
 [[autodoc]] trl.experimental.async_distillation.AsyncDistillationTrainer
+
+## HarnessAsyncDistillationTrainer
+
+[[autodoc]] trl.experimental.async_distillation.openenv_harness.HarnessAsyncDistillationTrainer
