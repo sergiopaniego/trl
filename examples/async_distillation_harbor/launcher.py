@@ -21,7 +21,9 @@
 #     "trackio",
 #     "kernels",
 #     "transformers>=5.2",
-#     "huggingface_hub>=1.22",
+#     # huggingface_hub 2.7 runs HF Sandbox commands as a non-root user, and the SmolDataEnvs task images only let
+#     # root write their input and answer folders
+#     "huggingface_hub>=2.5,<2.7",
 # ]
 # ///
 
