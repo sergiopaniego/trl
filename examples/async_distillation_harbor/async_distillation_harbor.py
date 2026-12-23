@@ -126,6 +126,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-steps", type=int, default=20)
     p.add_argument("--save-steps", type=int, default=50)
     p.add_argument("--learning-rate", type=float, default=1e-6)
+    # 1.0 is the reverse KL, the default of `DistillationTrainer`. `AsyncDistillationConfig` defaults to 0.0 (forward KL),
+    # which pulls the student toward every likely teacher token, e.g. another tool call where the student would stop.
+    p.add_argument("--beta", type=float, default=1.0, help="0.0 forward KL, 1.0 reverse KL")
+    p.add_argument("--push-to", default=None, help="a private Hub repo for the checkpoints")
     p.add_argument("--output-dir", default=None)
     p.add_argument("--project", default="async-distillation-harbor")
     p.add_argument("--run-name", default=None)
@@ -175,6 +179,7 @@ def main() -> None:
         run_name=run_name,
         max_steps=args.max_steps,
         learning_rate=args.learning_rate,
+        beta=args.beta,
         max_completion_length=args.max_completion_length,
         temperature=1.0,
         chat_template_kwargs={"enable_thinking": False},
@@ -183,6 +188,10 @@ def main() -> None:
         max_concurrent_rollouts=args.max_concurrent_rollouts,
         save_strategy="steps",
         save_steps=args.save_steps,
+        push_to_hub=args.push_to is not None,
+        hub_model_id=args.push_to,
+        hub_private_repo=True,
+        hub_strategy="all_checkpoints",
         report_to="trackio",
         project=args.project,
         logging_steps=1,
