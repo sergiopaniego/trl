@@ -113,7 +113,7 @@ class _HarnessRolloutLoop(_AsyncRolloutLoop):
         self._session_pool = ThreadPoolExecutor(
             max_workers=max(1, self.max_concurrent_rollouts), thread_name_prefix="harness-session"
         )
-        self._live_sessions: set = set()
+        self._live_sessions: dict = {}
         self._max_session_failures_per_slot = max_session_failures_per_slot
         self._max_session_backoff_s = max_session_backoff_s
         self._consecutive_session_failures = 0
@@ -123,10 +123,11 @@ class _HarnessRolloutLoop(_AsyncRolloutLoop):
             await stop_event.wait()
 
             def _close(session):
-                try:
-                    session.close()
-                except Exception:
-                    logger.warning("closing in-flight harness session on stop failed", exc_info=True)
+                if self._live_sessions.pop(session, False):
+                    try:
+                        session.close()
+                    except Exception:
+                        logger.warning("closing in-flight harness session on stop failed", exc_info=True)
 
             await asyncio.gather(*(asyncio.to_thread(_close, session) for session in list(self._live_sessions)))
 
@@ -247,7 +248,7 @@ class _HarnessRolloutLoop(_AsyncRolloutLoop):
         except Exception:
             logger.warning("harness session create failed; no samples from this row", exc_info=True)
             return None
-        self._live_sessions.add(session)
+        self._live_sessions[session] = True
         try:
             if self._stop_event.is_set():
                 return None
@@ -281,11 +282,11 @@ class _HarnessRolloutLoop(_AsyncRolloutLoop):
             logger.warning("harness rollout failed; no samples from this row", exc_info=True)
             return None
         finally:
-            self._live_sessions.discard(session)
-            try:
-                session.close()
-            except Exception:
-                logger.warning("harness session close failed", exc_info=True)
+            if self._live_sessions.pop(session, False):
+                try:
+                    session.close()
+                except Exception:
+                    logger.warning("harness session close failed", exc_info=True)
 
 
 class HarnessAsyncDistillationTrainer(AsyncDistillationTrainer):
