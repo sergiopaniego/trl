@@ -32,8 +32,7 @@ pytest.importorskip("aiohttp")
 
 from openenv.core.harness import TrainingTrace, VerifyResult
 
-from trl.experimental.async_distillation import AsyncDistillationConfig
-from trl.experimental.async_distillation import openenv_harness
+from trl.experimental.async_distillation import AsyncDistillationConfig, openenv_harness
 
 from ..testing_utils import TrlTestCase, is_ampere_or_newer
 

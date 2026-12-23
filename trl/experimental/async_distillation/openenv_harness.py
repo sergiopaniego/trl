@@ -81,15 +81,16 @@ def _messages_from_trace(entries: list[TraceEntry]) -> list[Message]:
 class _HarnessRolloutLoop(_AsyncRolloutLoop):
     """`_AsyncRolloutLoop` whose rollouts are OpenEnv harness sessions instead of a single sampled turn.
 
-    The agent owns its loop and samples from the student's vLLM through OpenEnv's capture proxy. The captured turns
-    are grouped into sequences (`_chains_from_training_trace`), each scored by the row's teacher in one call, and each
+    The agent owns its loop and samples from the student's vLLM through OpenEnv's capture proxy. The captured turns are
+    grouped into sequences (`_chains_from_training_trace`), each scored by the row's teacher in one call, and each
     sequence becomes one [`RolloutSample`] whose `completion_mask` is the capture's loss mask.
     """
 
     def __init__(
         self,
         *,
-        harness_session_factory: Callable[..., ResourceSessionFactory] | dict[str, Callable[..., ResourceSessionFactory]],
+        harness_session_factory: Callable[..., ResourceSessionFactory]
+        | dict[str, Callable[..., ResourceSessionFactory]],
         max_session_failures_per_slot: int = 10,
         max_session_backoff_s: float = 16,
         **loop_kwargs,
@@ -338,7 +339,8 @@ class HarnessAsyncDistillationTrainer(AsyncDistillationTrainer):
     def __init__(
         self,
         model: str | PreTrainedModel,
-        harness_session_factory: Callable[..., ResourceSessionFactory] | dict[str, Callable[..., ResourceSessionFactory]],
+        harness_session_factory: Callable[..., ResourceSessionFactory]
+        | dict[str, Callable[..., ResourceSessionFactory]],
         train_dataset: Dataset | IterableDataset,
         args: AsyncDistillationConfig | None = None,
         processing_class: PreTrainedTokenizerBase | None = None,
