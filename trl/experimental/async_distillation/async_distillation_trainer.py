@@ -64,7 +64,7 @@ from ...trainer.utils import (
     pad,
 )
 from .async_distillation_config import AsyncDistillationConfig
-from .async_rollout_worker import AsyncRolloutWorker, RolloutSample
+from .async_rollout_worker import AsyncRolloutWorker, RolloutSample, _AsyncRolloutLoop
 from .vllm_client import VLLMClient
 from .weight_transfer import WeightTransferClient
 
@@ -1165,8 +1165,14 @@ class AsyncDistillationTrainer(_BaseTrainer):
             PEFT configuration used to wrap the model. If `None`, the model is not wrapped. When the student's vLLM
             server was started with `--enable-lora`, a LoRA adapter is synced to it as an adapter rather than as merged
             weights; see the LoRA section of the AsyncDistillation documentation.
+
+    To customize how a rollout is generated and scored, subclass `_AsyncRolloutLoop` and set it as the trainer's
+    `loop_cls`. TRL builds the loop in the rollout process, with the trainer's `_rollout_loop_kwargs` as extra
+    arguments.
     """
 
+    loop_cls: type[_AsyncRolloutLoop] = _AsyncRolloutLoop
+    _rollout_loop_kwargs: dict[str, Any] = {}
     loss_is_scaled_for_ga = True
 
     _tag_names = ["trl", "async-distillation"]
@@ -1554,6 +1560,7 @@ class AsyncDistillationTrainer(_BaseTrainer):
                 )
 
             self.rollout_worker = AsyncRolloutWorker(
+                loop_cls=self.loop_cls,
                 model_name=get_config_model_id(model.config),
                 lora_name=self._lora_name if self._lora_sync else None,
                 dataset=train_dataset,
@@ -1575,6 +1582,7 @@ class AsyncDistillationTrainer(_BaseTrainer):
                 log_completions=self.args.log_completions,
                 log_completions_steps=self.args.log_completions_steps,
                 num_completions_to_print=self.args.num_completions_to_print,
+                **self._rollout_loop_kwargs,
             )
             self.rollout_queue = self.rollout_worker.rollout_buffer
         else:
