@@ -193,6 +193,9 @@ def main() -> None:
         hub_private_repo=True,
         hub_strategy="all_checkpoints",
         report_to="trackio",
+        # The checkpoints go to a private repo, and the Trackio callback would then try to publish a private static
+        # Space at every push, which Trackio refuses (static Spaces are public). The metrics stay in the run logs.
+        trackio_static_space_id=False,
         project=args.project,
         logging_steps=1,
         seed=0,
