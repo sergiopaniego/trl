@@ -188,6 +188,7 @@ def main() -> None:
         max_concurrent_rollouts=args.max_concurrent_rollouts,
         save_strategy="steps",
         save_steps=args.save_steps,
+        save_only_model=True,  # no optimizer states: they triple the size of every pushed checkpoint
         push_to_hub=args.push_to is not None,
         hub_model_id=args.push_to,
         hub_private_repo=True,
