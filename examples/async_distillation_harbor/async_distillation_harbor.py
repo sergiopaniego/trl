@@ -126,6 +126,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-steps", type=int, default=20)
     p.add_argument("--save-steps", type=int, default=50)
     p.add_argument("--learning-rate", type=float, default=1e-6)
+    # A step packs rollouts into rows of up to `token_budget` tokens (the student's max_model_len by default), and agent
+    # rollouts are long, so one row holds only a few of them. Accumulating several rows per step averages more rollouts.
+    p.add_argument("--gradient-accumulation-steps", type=int, default=1)
     # 1.0 is the reverse KL, the default of `DistillationTrainer`. `AsyncDistillationConfig` defaults to 0.0 (forward KL),
     # which pulls the student toward every likely teacher token, e.g. another tool call where the student would stop.
     p.add_argument("--beta", type=float, default=1.0, help="0.0 forward KL, 1.0 reverse KL")
@@ -179,6 +182,7 @@ def main() -> None:
         run_name=run_name,
         max_steps=args.max_steps,
         learning_rate=args.learning_rate,
+        gradient_accumulation_steps=args.gradient_accumulation_steps,
         beta=args.beta,
         max_completion_length=args.max_completion_length,
         temperature=1.0,
