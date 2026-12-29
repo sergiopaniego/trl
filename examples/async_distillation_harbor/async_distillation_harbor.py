@@ -132,6 +132,9 @@ def parse_args() -> argparse.Namespace:
     # 1.0 is the reverse KL, the default of `DistillationTrainer`. `AsyncDistillationConfig` defaults to 0.0 (forward KL),
     # which pulls the student toward every likely teacher token, e.g. another tool call where the student would stop.
     p.add_argument("--beta", type=float, default=1.0, help="0.0 forward KL, 1.0 reverse KL")
+    p.add_argument(
+        "--mask-answer-start", action="store_true", help="experiment: no loss on the final answer's first token"
+    )
     p.add_argument("--push-to", default=None, help="a private Hub repo for the checkpoints")
     p.add_argument("--output-dir", default=None)
     p.add_argument("--project", default="async-distillation-harbor")
@@ -211,6 +214,7 @@ def main() -> None:
         train_dataset=dataset,
         args=config,
         processing_class=AutoTokenizer.from_pretrained(args.model),
+        mask_answer_start=args.mask_answer_start,
     )
     trainer.train()
     trainer.save_model()

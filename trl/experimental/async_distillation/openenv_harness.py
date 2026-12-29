@@ -93,9 +93,11 @@ class _HarnessRolloutLoop(_AsyncRolloutLoop):
         | dict[str, Callable[..., ResourceSessionFactory]],
         max_session_failures_per_slot: int = 10,
         max_session_backoff_s: float = 16,
+        mask_answer_start: bool = False,
         **loop_kwargs,
     ):
         super().__init__(**loop_kwargs)
+        self._mask_answer_start = mask_answer_start
         sampling_kwargs = {
             "temperature": self.temperature,
             "top_p": self.top_p,
@@ -172,6 +174,23 @@ class _HarnessRolloutLoop(_AsyncRolloutLoop):
         teacher_id, teacher_server_url = self._resolve_teacher_server_url(row)
         completion = _messages_from_trace(trace.to_trace_entries())
         chains = _chains_from_training_trace(trace)
+        last = trace.turns[-1] if trace.turns else None
+        tool_call_id = self.tokenizer.convert_tokens_to_ids("<tool_call>")
+        if (
+            self._mask_answer_start
+            and chains
+            and last
+            and last.completion_token_ids
+            and tool_call_id not in last.completion_token_ids
+        ):
+            # Experiment: leave out the first token of the final answer, where the teacher pushes against stopping
+            input_ids, loss_mask = chains[-1]
+            start = len(input_ids) - len(last.completion_token_ids)
+            if loss_mask[start]:
+                loss_mask = [*loss_mask[:start], 0, *loss_mask[start + 1 :]]
+                chains[-1] = (input_ids, loss_mask)
+                self._rates["harness/answer_start_masked"][0] += 1
+            self._rates["harness/answer_start_masked"][1] += 1
         samples = []
         for input_ids, loss_mask in chains:
             if 1 not in loss_mask:
@@ -348,8 +367,12 @@ class HarnessAsyncDistillationTrainer(AsyncDistillationTrainer):
         callbacks: list[TrainerCallback] | None = None,
         optimizers: tuple = (None, None),
         peft_config: PeftConfig | None = None,
+        mask_answer_start: bool = False,
     ):
-        self._rollout_loop_kwargs = {"harness_session_factory": harness_session_factory}
+        self._rollout_loop_kwargs = {
+            "harness_session_factory": harness_session_factory,
+            "mask_answer_start": mask_answer_start,
+        }
         super().__init__(
             model=model,
             args=args,
