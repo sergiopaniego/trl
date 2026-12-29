@@ -126,6 +126,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-steps", type=int, default=20)
     p.add_argument("--save-steps", type=int, default=50)
     p.add_argument("--learning-rate", type=float, default=1e-6)
+    p.add_argument("--seed", type=int, default=0, help="seed of the task order and of training")
     # A step packs rollouts into rows of up to `token_budget` tokens (the student's max_model_len by default), and agent
     # rollouts are long, so one row holds only a few of them. Accumulating several rows per step averages more rollouts.
     p.add_argument("--gradient-accumulation-steps", type=int, default=1)
@@ -175,7 +176,7 @@ def main() -> None:
                 metadata_factory._env.close()
         rows += [{**row, "environment": domain, "teacher_id": domain} for row in domain_rows]
         print(f"{len(domain_rows)} {domain} tasks from {split}", flush=True)
-    dataset = Dataset.from_list(rows).shuffle(seed=0)
+    dataset = Dataset.from_list(rows).shuffle(seed=args.seed)
 
     config = AsyncDistillationConfig(
         output_dir=output_dir,
@@ -203,7 +204,7 @@ def main() -> None:
         trackio_static_space_id=False,
         project=args.project,
         logging_steps=1,
-        seed=0,
+        seed=args.seed,
     )
     trainer = HarnessAsyncDistillationTrainer(
         model=args.model,
