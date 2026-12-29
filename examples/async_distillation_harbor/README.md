@@ -53,5 +53,5 @@ hf jobs uv run --flavor h200x2 --image huggingface/trl --secrets HF_TOKEN --time
 On HF Sandboxes, every Harbor task needs a prebuilt `[environment].docker_image` in its `task.toml`.
 
 Harbor and vLLM need incompatible FastAPI versions, so the launcher installs the Harbor server in its own venv
-(`openenv==1.1.0` and `harbor[e2b,hf-sandbox]>=0.31`). The trainer only needs `openenv`, without the `harbor` extra.
+(`openenv==1.2.0` and `harbor[e2b,hf-sandbox]>=0.32.0`). The trainer only needs `openenv`, without the `harbor` extra.
 Do the same when running `openenv harbor serve` yourself.

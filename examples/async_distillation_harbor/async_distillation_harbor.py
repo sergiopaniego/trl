@@ -17,7 +17,7 @@
 #     "trl[vllm,kernels]",
 #     "trackio",
 #     "datasets",
-#     "openenv==1.1.0",
+#     "openenv==1.2.0",
 # ]
 # ///
 

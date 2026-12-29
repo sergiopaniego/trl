@@ -16,7 +16,7 @@
 # requires-python = ">=3.12"
 # dependencies = [
 #     "trl[vllm] @ git+https://github.com/huggingface/trl.git",
-#     "openenv==1.1.0",
+#     "openenv==1.2.0",
 #     "datasets>=3.2",
 #     "trackio",
 #     "kernels",
@@ -87,10 +87,10 @@ import uuid
 
 # Use --train-script-url to test an unmerged revision.
 TRAIN_SCRIPT_URL = "https://raw.githubusercontent.com/huggingface/trl/main/examples/async_distillation_harbor/async_distillation_harbor.py"
-OPENENV_REVISION = "v1.1.0"
+OPENENV_REVISION = "v1.2.0"
 # Harbor needs a newer FastAPI than vLLM allows, so the server gets its own venv with the latest Harbor.
-# Not `openenv[harbor]`: OpenEnv 1.1.0 caps that extra below harbor 0.26. Move to the extra once a release lifts it.
-SERVER_REQUIREMENTS = ["openenv==1.1.0", "harbor[e2b,hf-sandbox]>=0.31"]
+# Not `openenv[harbor]`: 1.2.0 caps harbor below 0.26, https://github.com/openenv/OpenEnv/pull/2021 lifts the cap.
+SERVER_REQUIREMENTS = ["openenv==1.2.0", "harbor[e2b,hf-sandbox]>=0.32.0"]
 SERVER_ENV = pathlib.Path("harbor-server-env").resolve()
 
 _children: list[subprocess.Popen] = []
