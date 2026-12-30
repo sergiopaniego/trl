@@ -79,14 +79,18 @@ results below.
 
 ### Results
 
-One training run of 30 steps per teacher, each checkpoint evaluated 3 times on the 250-task test split. Differences
-are paired against the starting student, with 95% confidence intervals.
+Training runs of 30 steps unless noted (two seeds for the adapted teacher, and a 100-step run with a third seed), each
+checkpoint evaluated 3 times on the 250-task test split. "Eval" is the 144-task eval split, evaluated once for the
+100-step run and the teacher. Differences are paired against the starting student, with 95% confidence intervals.
 
 | Teacher | Test accuracy | Test vs start | Eval vs start | Median test turns |
 |---|---|---|---|---|
 | None (SFT-500 start) | 0.351 | | | 11 |
 | Qwen3.5-9B, base | 0.320 | -3.1 [-6.3, +0.1] | +4.4 (n.s.) | 34 |
-| Qwen3.5-9B, SFT on the student's traces | 0.447 | **+9.6 [+6.4, +13.1]** | **+13.4** | ~13 |
+| Qwen3.5-9B, SFT on the student's traces (run 1) | 0.447 | **+9.6 [+6.4, +13.1]** | **+13.4** | 13 |
+| Qwen3.5-9B, SFT on the student's traces (run 2) | 0.465 | **+11.5 [+8.3, +14.9]** | **+11.3** | 12 |
+| Same, 100 steps (seed 2) | 0.503 | **+15.2 [+11.5, +19.1]** | **+26.2** | 10 |
+| The adapted teacher itself, as the agent | 0.716 | +36.5 | +43.5 | 6 |
 
 The base teacher makes the student drift to long episodes with no test gain. Scored on held-out OpenCode traces, it
 gives the token that starts the final answer an advantage of -0.95 nats against the student, so reverse KL teaches
