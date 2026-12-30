@@ -51,7 +51,8 @@ hf jobs uv run \
     --image huggingface/trl \
     --secrets HF_TOKEN --secrets E2B_API_KEY \
     --timeout 7200s \
-    https://raw.githubusercontent.com/huggingface/trl/main/examples/async_distillation_harbor/launcher.py
+    https://raw.githubusercontent.com/huggingface/trl/main/examples/async_distillation_harbor/launcher.py \
+    --teacher Qwen/Qwen3.5-9B
 ```
 
 Add a bucket so checkpoints and the model cache outlive the container, which is otherwise ephemeral:
@@ -61,11 +62,11 @@ hf jobs uv run --flavor h200x2 --image huggingface/trl \
     --secrets HF_TOKEN --secrets E2B_API_KEY --timeout 7200s \
     -v hf://buckets/ORG/BUCKET:/training-outputs \
     https://raw.githubusercontent.com/huggingface/trl/main/examples/async_distillation_harbor/launcher.py \
-    -- --data-root /training-outputs --max-steps 20
+    --teacher Qwen/Qwen3.5-9B --data-root /training-outputs --max-steps 20
 ```
 
-Anything after `--` is forwarded to the training script, so its full argument surface is available:
-`--model`, `--split`, `--harness`, `--sandbox`, `--max-steps`, and so on.
+Arguments the launcher does not know are forwarded to the training script, so its full argument surface is
+available: `--max-steps`, `--beta`, `--seed`, `--gradient-accumulation-steps`, and so on.
 """
 
 from __future__ import annotations
@@ -92,20 +93,28 @@ OPENENV_REVISION = "v1.2.0"
 # Not `openenv[harbor]`: 1.2.0 caps harbor below 0.26, https://github.com/openenv/OpenEnv/pull/2021 lifts the cap.
 SERVER_REQUIREMENTS = ["openenv==1.2.0", "harbor[e2b,hf-sandbox]>=0.32.0"]
 SERVER_ENV = pathlib.Path("harbor-server-env").resolve()
+# Only the Harbor server and the trainer get the job's secrets. The vLLM servers load public or mounted weights.
+SECRETS = ("HF_TOKEN", "E2B_API_KEY")
 
 _children: list[subprocess.Popen] = []
 _stopping = threading.Event()
 
 
-def _spawn(cmd: list[str], log_path: pathlib.Path | None, env: dict[str, str] | None = None) -> subprocess.Popen:
+def _spawn(
+    cmd: list[str], log_path: pathlib.Path | None, env: dict[str, str] | None = None, secrets: bool = True
+) -> subprocess.Popen:
     """Start a child in a process group so cleanup also stops its workers."""
     if log_path is not None:
         log_path.parent.mkdir(parents=True, exist_ok=True)
+    child_env = {**os.environ, **(env or {})}
+    if not secrets:
+        for key in SECRETS:
+            child_env.pop(key, None)
     proc = subprocess.Popen(
         cmd,
         stdout=open(log_path, "w", encoding="utf-8") if log_path is not None else None,
         stderr=subprocess.STDOUT,
-        env={**os.environ, **(env or {})},
+        env=child_env,
         start_new_session=True,
     )
     _children.append(proc)
@@ -395,7 +404,7 @@ def main() -> None:
         "--weight-transfer-config", '{"backend":"nccl"}',
     ]  # fmt: skip
     vllm_env = {"CUDA_VISIBLE_DEVICES": args.vllm_device, "VLLM_SERVER_DEV_MODE": "1"}
-    proc = _spawn(vllm_cmd, vllm_log, env=vllm_env)
+    proc = _spawn(vllm_cmd, vllm_log, env=vllm_env, secrets=False)
     wait_for_vllm(vllm_url, proc, vllm_log)
 
     # The teacher: static weights, scores sequences with prompt_logprobs, needs room for one token past the student
@@ -411,7 +420,7 @@ def main() -> None:
         "--gpu-memory-utilization", str(args.gpu_memory_utilization),
         "--language-model-only",
     ]  # fmt: skip
-    proc = _spawn(teacher_cmd, teacher_log, env={"CUDA_VISIBLE_DEVICES": args.vllm_device})
+    proc = _spawn(teacher_cmd, teacher_log, env={"CUDA_VISIBLE_DEVICES": args.vllm_device}, secrets=False)
     wait_for_vllm(teacher_url, proc, teacher_log)
 
     if args.sandbox != "hf-sandbox" and not args.skip_warm:
